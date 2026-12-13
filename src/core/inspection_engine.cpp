@@ -45,8 +45,8 @@ cv::Mat draw_overlay(const cv::Mat& src_bgr, const InspectionResult& result) {
 
   // 左上角绘制 OK/NG 大字角标与推理耗时
   const cv::Scalar badge_col = result.pass ? green : red;
-  cv::rectangle(canvas, cv::Rect(8, 8, 210, 34), cv::Scalar(18, 22, 30), -1);
-  cv::rectangle(canvas, cv::Rect(8, 8, 210, 34), badge_col, 2);
+  cv::rectangle(canvas, cv::Rect(8, 8, 250, 34), cv::Scalar(18, 22, 30), -1);
+  cv::rectangle(canvas, cv::Rect(8, 8, 250, 34), badge_col, 2);
   char header[64];
   std::snprintf(header, sizeof(header), "%s  %.1f ms",
                 result.pass ? "PASS [OK]" : "FAIL [NG]", result.infer_ms);

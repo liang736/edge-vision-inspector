@@ -477,9 +477,11 @@ void LvglApp::process_updates() {
       }
     }
     if (lbl_footer_) {
-      lv_label_set_text_fmt(lbl_footer_,
-                            "Last: %s (%.1fms) | HTTP Ops :8080 | Persist Queue: %zu",
-                            res.pass ? "OK" : "NG", res.infer_ms, persist_depth);
+      char ftxt[128];
+      std::snprintf(ftxt, sizeof(ftxt),
+                    "Last: %s (%.1f ms) | HTTP Ops :8080 | Persist Queue: %zu",
+                    res.pass ? "OK" : "NG", res.infer_ms, persist_depth);
+      lv_label_set_text(lbl_footer_, ftxt);
     }
     refresh_history_table(history_filter_);
   } else if (got_frame && now_ms() >= freeze_until_ms_) {
