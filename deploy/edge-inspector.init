@@ -1,0 +1,94 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          edge-inspector
+# Required-Start:    $local_fs $network
+# Required-Stop:     $local_fs $network
+# Default-Start:     2 3 4 5
+# Default-Stop:      0 1 6
+# Short-Description: Edge Vision Inspector (LVGL fbdev/evdev) daemon
+### END INIT INFO
+
+APP_DIR="/opt/edge-inspector"
+WRAPPER_PID="/var/run/edge-inspector-wrapper.pid"
+APP_PID="/var/run/edge-inspector.pid"
+LOG_FILE="$APP_DIR/data/daemon.log"
+
+stop_fb_competitors() {
+    # 停止占用 /dev/fb0 的旧版 X11/Qt 桌面，避免抢屏闪烁
+    [ -x /etc/init.d/xserver-nodm ] && /etc/init.d/xserver-nodm stop >/dev/null 2>&1 || true
+    killall systemui QDesktop Xorg xinit psplash 2>/dev/null || true
+    if [ -w /sys/class/graphics/fbcon/cursor_blink ]; then
+        echo 0 > /sys/class/graphics/fbcon/cursor_blink
+    fi
+}
+
+run_supervised() {
+    cd "$APP_DIR" || exit 1
+    mkdir -p "$APP_DIR/data"
+    export TZ="CST-8"
+    while true; do
+        BIN="$APP_DIR/current/bin/inspector_ui"
+        [ -x "$BIN" ] || BIN="$APP_DIR/bin/inspector_ui"
+        if [ ! -x "$BIN" ]; then
+            echo "[$(date)] binary not found: $BIN" >> "$LOG_FILE"
+            sleep 5
+            continue
+        fi
+        "$BIN" --config "$APP_DIR/config/inspector.json" >> "$LOG_FILE" 2>&1 &
+        CHILD=$!
+        echo "$CHILD" > "$APP_PID"
+        wait "$CHILD"
+        RC=$?
+        rm -f "$APP_PID"
+        echo "[$(date)] inspector_ui exited code=$RC" >> "$LOG_FILE"
+        # 42 = OTA 升级完成立即切换新版本；43 = OTA 启动自检触发回滚立即拉起旧版本
+        if [ "$RC" -eq 42 ] || [ "$RC" -eq 43 ]; then
+            sleep 1
+        else
+            sleep 2
+        fi
+    done
+}
+
+case "$1" in
+    start)
+        if [ -f "$WRAPPER_PID" ] && kill -0 "$(cat "$WRAPPER_PID")" 2>/dev/null; then
+            echo "edge-inspector already running"
+            exit 0
+        fi
+        stop_fb_competitors
+        run_supervised &
+        echo $! > "$WRAPPER_PID"
+        echo "edge-inspector started"
+        ;;
+    stop)
+        if [ -f "$WRAPPER_PID" ]; then
+            kill "$(cat "$WRAPPER_PID")" 2>/dev/null || true
+            rm -f "$WRAPPER_PID"
+        fi
+        if [ -f "$APP_PID" ]; then
+            kill "$(cat "$APP_PID")" 2>/dev/null || true
+            sleep 1
+            kill -9 "$(cat "$APP_PID")" 2>/dev/null || true
+            rm -f "$APP_PID"
+        fi
+        echo "edge-inspector stopped"
+        ;;
+    restart)
+        "$0" stop
+        sleep 1
+        "$0" start
+        ;;
+    status)
+        if [ -f "$APP_PID" ] && kill -0 "$(cat "$APP_PID")" 2>/dev/null; then
+            echo "edge-inspector running (pid=$(cat "$APP_PID"))"
+            exit 0
+        fi
+        echo "edge-inspector not running"
+        exit 1
+        ;;
+    *)
+        echo "Usage: $0 {start|stop|restart|status}"
+        exit 1
+        ;;
+esac

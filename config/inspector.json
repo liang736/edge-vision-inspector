@@ -1,0 +1,44 @@
+{
+  "version": "1.0.0",
+  "recipe_path": "config/recipes/default_pcb.json",
+  "db_path": "data/inspector.db",
+  "log_file": "data/inspector.log",
+  "camera": {
+    "device": "auto",
+    "width": 640,
+    "height": 480,
+    "fps": 30,
+    "sample_dirs": ["data/samples/ok", "data/samples/ng"]
+  },
+  "display": {
+    "fbdev": "/dev/fb0",
+    "touch_device": "auto",
+    "width": 1024,
+    "height": 600
+  },
+  "io": {
+    "led_path": "/sys/class/leds/sys-led/brightness",
+    "buzzer_path": "/sys/class/leds/beep/brightness",
+    "key_device": "auto",
+    "key_code": 114,
+    "ng_alarm_threshold": 3
+  },
+  "health": {
+    "data_dir": "data",
+    "gateway_ip": "192.168.10.1",
+    "watchdog_path": "/dev/watchdog",
+    "check_interval_ms": 2000,
+    "heartbeat_timeout_ms": 15000
+  },
+  "http": {
+    "enable": true,
+    "bind_addr": "0.0.0.0",
+    "port": 8080,
+    "token": ""
+  },
+  "ota": {
+    "base_dir": "/opt/edge-inspector",
+    "server_host": "192.168.10.101",
+    "server_port": 8888
+  }
+}

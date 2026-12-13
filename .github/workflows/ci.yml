@@ -1,0 +1,20 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake g++ libopencv-dev libsqlite3-dev
+      - name: Build and run CTest
+        run: bash scripts/build_wsl.sh
+      - name: Verify headless UI screenshot
+        run: test -s docs/ui_preview.png

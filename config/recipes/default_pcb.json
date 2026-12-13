@@ -1,0 +1,56 @@
+{
+  "product_code": "PCB-A01",
+  "recipe_version": "1.0.0",
+  "image_save": {
+    "policy": "ng_only",
+    "sample_interval": 10,
+    "root_dir": "data/captures",
+    "jpeg_quality": 85
+  },
+  "checkpoints": [
+    {
+      "name": "surface_gray",
+      "type": "mean_gray",
+      "roi": [40, 40, 560, 400],
+      "params": { "min": 65.0, "max": 200.0 }
+    },
+    {
+      "name": "logo_match",
+      "type": "template_match",
+      "roi": [90, 70, 140, 100],
+      "template_path": "config/templates/logo.png",
+      "params": { "min_score": 0.78 }
+    },
+    {
+      "name": "solder_green",
+      "type": "color_area",
+      "roi": [50, 50, 540, 380],
+      "params": {
+        "h_min": 35, "h_max": 90,
+        "s_min": 40, "s_max": 255,
+        "v_min": 40, "v_max": 255,
+        "min_ratio": 0.45, "max_ratio": 0.98
+      }
+    },
+    {
+      "name": "silk_contours",
+      "type": "edge_contour",
+      "roi": [50, 40, 540, 400],
+      "params": {
+        "canny_low": 50, "canny_high": 150,
+        "min_contours": 1, "max_contours": 100,
+        "min_area": 80.0
+      }
+    },
+    {
+      "name": "center_offset",
+      "type": "position_offset",
+      "roi": [200, 140, 240, 200],
+      "params": {
+        "thresh": 180.0, "invert": 0,
+        "ref_x": 320.0, "ref_y": 240.0,
+        "max_offset_px": 25.0
+      }
+    }
+  ]
+}
