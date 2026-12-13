@@ -1,0 +1,12 @@
+build/
+build-arm/
+dist/
+data/
+*.db
+*.db-wal
+*.db-shm
+*.log
+*.log.*
+.superpowers/
+.vscode/
+compile_commands.json
