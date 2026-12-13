@@ -77,8 +77,12 @@ std::string V4l2CameraSource::discover_capture_device() {
 }
 
 bool V4l2CameraSource::configure_format() {
-  const uint32_t prefs[] = {V4L2_PIX_FMT_MJPEG, V4L2_PIX_FMT_YUYV};
-  for (uint32_t pf : prefs) {
+  // 640x480 及以下优先 YUYV（NEON 色彩转换 ~4ms，避免单核 ARM 软解 MJPEG 卡顿与日志刷屏）
+  const uint32_t prefs_small[] = {V4L2_PIX_FMT_YUYV, V4L2_PIX_FMT_MJPEG};
+  const uint32_t prefs_large[] = {V4L2_PIX_FMT_MJPEG, V4L2_PIX_FMT_YUYV};
+  const uint32_t* prefs = (width_ <= 640 && height_ <= 480) ? prefs_small : prefs_large;
+  for (int i = 0; i < 2; ++i) {
+    const uint32_t pf = prefs[i];
     struct v4l2_format fmt {};
     fmt.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
     fmt.fmt.pix.width = static_cast<uint32_t>(width_);
@@ -161,6 +165,16 @@ bool V4l2CameraSource::grab(cv::Mat& out_bgr) {
   buf.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
   buf.memory = V4L2_MEMORY_MMAP;
   if (xioctl(fd_, VIDIOC_DQBUF, &buf) != 0) return false;
+
+  // 若内核队列中积压了多帧，排空旧帧仅保留最新帧，消除实时画面延迟堆积
+  while (true) {
+    struct v4l2_buffer next {};
+    next.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+    next.memory = V4L2_MEMORY_MMAP;
+    if (xioctl(fd_, VIDIOC_DQBUF, &next) != 0) break;
+    xioctl(fd_, VIDIOC_QBUF, &buf);
+    buf = next;
+  }
 
   bool decoded = false;
   if (buf.index < buffers_.size() && buf.bytesused > 0) {

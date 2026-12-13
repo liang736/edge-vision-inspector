@@ -2,9 +2,7 @@
 
 #include <atomic>
 #include <cstdint>
-#include <deque>
 #include <functional>
-#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -30,8 +28,9 @@ struct AppCallbacks {
   std::function<std::vector<InspectionRecord>(int pass_filter)> on_query_history;
 };
 
-// 1024x600 深色工业风 LVGL 4 页签触屏 HMI：
-// 所有后台线程仅通过 push_* 投递快照，由 LVGL 主线程 tick() 统一刷新控件，杜绝跨线程 UI 竞争。
+// 1024x600 深色工业风全中文 LVGL 4 页签触屏 HMI：
+// - 原生 16-bit RGB565 零缩放画布（640x468，640x480 源帧直接居中裁剪，零 cv::resize）
+// - 所有后台线程仅通过 push_* 投递快照，由 LVGL 主线程 process_updates() 统一刷新控件
 class LvglApp {
  public:
   LvglApp(int width = 1024, int height = 600);
@@ -47,12 +46,13 @@ class LvglApp {
   void push_recipe_meta(const std::string& product_code, const std::string& version);
   void push_toast(const std::string& msg);
 
-  // 必须在 LVGL 主循环线程中定期调用（消耗待刷新快照并更新控件）。
+  // 必须在 LVGL 主循环线程中定期调用（消耗待刷新快照并更新控件）
   void process_updates();
 
-  // 供单元测试或自动化脚本切换页签
+  // 供单元测试或自动化脚本切换页签与读取统计
   void select_tab(uint16_t index);
   uint64_t rendered_results() const { return rendered_results_.load(); }
+  double preview_fps() const { return preview_fps_.load(std::memory_order_relaxed); }
 
  private:
   void build_top_bar(lv_obj_t* root);
@@ -68,9 +68,9 @@ class LvglApp {
   std::string version_ = "1.0.0";
   AppCallbacks cbs_;
 
-  // 预览画布缓冲（640x410 BGRA，零每帧堆分配）
+  // 预览画布缓冲：640x468，与 640x480 相机 1:1 居中零缩放，按 LV_COLOR_DEPTH 自动适配字节数
   static constexpr int kCanvasW = 640;
-  static constexpr int kCanvasH = 410;
+  static constexpr int kCanvasH = 468;
   std::vector<uint8_t> canvas_buf_;
   lv_img_dsc_t canvas_dsc_{};
 
@@ -80,9 +80,15 @@ class LvglApp {
   lv_obj_t* lbl_footer_ = nullptr;
   lv_obj_t* tabview_ = nullptr;
   lv_obj_t* img_preview_ = nullptr;
+  lv_obj_t* lbl_fps_pill_ = nullptr;
   lv_obj_t* pnl_badge_ = nullptr;
   lv_obj_t* lbl_badge_ = nullptr;
-  lv_obj_t* lbl_yield_ = nullptr;
+  lv_obj_t* lbl_kpi_total_ = nullptr;
+  lv_obj_t* lbl_kpi_ok_ = nullptr;
+  lv_obj_t* lbl_kpi_ng_ = nullptr;
+  lv_obj_t* bar_yield_ = nullptr;
+  lv_obj_t* lbl_yield_pct_ = nullptr;
+  lv_obj_t* btn_cont_ = nullptr;
   lv_obj_t* lbl_cont_btn_ = nullptr;
   lv_obj_t* lbl_src_btn_ = nullptr;
   lv_obj_t* ta_work_order_ = nullptr;
@@ -95,6 +101,11 @@ class LvglApp {
   bool continuous_on_ = false;
   int history_filter_ = -1;
   uint64_t freeze_until_ms_ = 0;
+
+  // 实时预览 FPS 滑动统计
+  uint64_t fps_window_start_ms_ = 0;
+  uint32_t fps_window_frames_ = 0;
+  std::atomic<double> preview_fps_{0.0};
 
   // 线程安全待更新缓冲
   mutable std::mutex mu_;

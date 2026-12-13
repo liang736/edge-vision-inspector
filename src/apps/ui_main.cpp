@@ -219,18 +219,18 @@ int main(int argc, char** argv) {
     std::string e;
     const std::string p = "data/export_" + std::to_string(evi::wall_clock_ms()) + ".csv";
     return evi::export_csv_file(store, evi::RecordFilter{}, p, e)
-               ? ("Exported: " + p)
-               : ("Export failed: " + e);
+               ? ("已导出: " + p)
+               : ("导出失败: " + e);
   };
   cbs.on_check_ota = [&]() -> std::string {
     evi::OtaManifest m;
     std::string e;
-    if (!ota.fetch_manifest(m, e)) return "OTA check failed: " + e;
-    if (m.version == version) return "Already latest v" + version;
-    if (!ota.apply_update(m, e)) return "OTA apply failed: " + e;
+    if (!ota.fetch_manifest(m, e)) return "检查更新失败: " + e;
+    if (m.version == version) return "已是最新版本 v" + version;
+    if (!ota.apply_update(m, e)) return "升级失败: " + e;
     exit_code.store(42);
     g_stop = 1;
-    return "OTA v" + m.version + " ready, restarting...";
+    return "v" + m.version + " 已就绪，正在重启...";
   };
   cbs.on_query_history = [&](int pf) {
     evi::RecordFilter f;
@@ -249,13 +249,18 @@ int main(int argc, char** argv) {
   std::thread cap_thread([&] {
     while (!stop_threads.load()) {
       cv::Mat frame;
-      bool ok = use_v4l2.load() ? v4l2_cam.grab(frame) : folder_cam.grab(frame);
+      const bool v4l2_mode = use_v4l2.load();
+      bool ok = v4l2_mode ? v4l2_cam.grab(frame) : folder_cam.grab(frame);
       if (ok && !frame.empty()) {
         frame_slot.publish(frame, evi::now_us());
         ui.push_preview_frame(frame);
       }
       watchdog.beat(hb_cap);
-      std::this_thread::sleep_for(std::chrono::milliseconds(use_v4l2.load() ? 10 : 80));
+      if (!v4l2_mode) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(120));
+      } else if (!ok) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      }
     }
   });
 
@@ -342,6 +347,7 @@ int main(int argc, char** argv) {
                 {"version", version},
                 {"product_code", r->product_code},
                 {"recipe_version", r->recipe_version},
+                {"preview_fps", ui.preview_fps()},
                 {"yield", {{"total", y.total}, {"ok", y.ok}, {"ng", y.ng}, {"pct", y.yield_pct}}},
                 {"infer_ms", {{"avg", ls.avg_ms}, {"p50", ls.p50_ms}, {"p95", ls.p95_ms}, {"max", ls.max_ms}}},
                 {"persist", {{"queue", persist.queue_depth()}, {"written", persist.written_count()}, {"dropped", persist.dropped_count()}}},
@@ -431,7 +437,7 @@ int main(int argc, char** argv) {
     request_inspect("demo", "WO-2026-001");
     for (int i = 0; i < 60; ++i) {
       lv_tick_inc(20);
-      ui.push_health(watchdog.status(), use_v4l2.load() ? "V4L2" : "Samples");
+      ui.push_health(watchdog.status(), use_v4l2.load() ? "相机" : "样本");
       ui.process_updates();
       lv_timer_handler();
       if (ui.rendered_results() >= 1 && i > 10) break;
@@ -440,16 +446,19 @@ int main(int argc, char** argv) {
     display.save_png(dump_ui_path);
     EVI_LOG_INFO("app", "已导出离屏 UI 截图至 %s", dump_ui_path.c_str());
   } else {
+    uint64_t last_tick_ms = evi::now_ms();
     while (g_stop == 0) {
-      lv_tick_inc(16);
+      const uint64_t now = evi::now_ms();
+      const uint32_t dt = static_cast<uint32_t>(now > last_tick_ms ? (now - last_tick_ms) : 1);
+      last_tick_ms = now;
+      lv_tick_inc(dt);
       ui.process_updates();
-      lv_timer_handler();
+      const uint32_t next_ms = lv_timer_handler();
       watchdog.beat(hb_ui);
 
-      const uint64_t now = evi::now_ms();
       if (now - last_health_push >= 1000) {
         last_health_push = now;
-        ui.push_health(watchdog.status(), use_v4l2.load() ? "V4L2" : "Samples");
+        ui.push_health(watchdog.status(), use_v4l2.load() ? "相机" : "样本");
       }
       if (!ota_committed && now - start_ms >= 5000) {
         std::string cerr;
@@ -459,7 +468,8 @@ int main(int argc, char** argv) {
       if (max_seconds > 0 && now - start_ms >= static_cast<uint64_t>(max_seconds) * 1000ULL) {
         break;
       }
-      std::this_thread::sleep_for(std::chrono::milliseconds(16));
+      const uint32_t sleep_ms = next_ms < 2 ? 2 : (next_ms > 8 ? 8 : next_ms);
+      std::this_thread::sleep_for(std::chrono::milliseconds(sleep_ms));
     }
   }
 

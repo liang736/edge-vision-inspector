@@ -90,6 +90,9 @@ add_library(inspector_ui_lib STATIC
   src/hal/fbdev_display.cpp
   src/hal/evdev_input.cpp
   src/ui/lvgl_app.cpp
+  src/ui/font_zh_14.c
+  src/ui/font_zh_16.c
+  src/ui/font_zh_22.c
 )
 target_compile_options(inspector_ui_lib PRIVATE -Wall -Wextra -Wno-unused-parameter)
 target_link_libraries(inspector_ui_lib PUBLIC inspector_store inspector_hal lvgl_core)

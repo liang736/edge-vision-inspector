@@ -61,8 +61,10 @@ bool FbdevDisplay::init() {
     EVI_LOG_INFO("fbdev", "运行在离屏内存缓冲模式 (%dx%d)", width_, height_);
   }
 
-  shadow_bgra_.assign(static_cast<size_t>(width_) * static_cast<size_t>(height_) * 4, 0);
-  draw_buf1_.resize(static_cast<size_t>(width_) * 100);
+  if (headless_) {
+    shadow_bgra_.assign(static_cast<size_t>(width_) * static_cast<size_t>(height_) * 4, 0);
+  }
+  draw_buf1_.resize(static_cast<size_t>(width_) * 120);
   lv_disp_draw_buf_init(&lv_draw_buf_, draw_buf1_.data(), nullptr,
                         static_cast<uint32_t>(draw_buf1_.size()));
 
@@ -101,32 +103,55 @@ void FbdevDisplay::flush(const lv_area_t* area, const lv_color_t* color_p) {
   const int x2 = area->x2 >= width_ ? (width_ - 1) : area->x2;
   const int y2 = area->y2 >= height_ ? (height_ - 1) : area->y2;
   const int src_w = area->x2 - area->x1 + 1;
+  const int copy_w = x2 - x1 + 1;
+  if (copy_w <= 0 || y2 < y1) return;
 
+  if (!headless_ && fb_mem_ != nullptr) {
+#if LV_COLOR_DEPTH == 16
+    if (bpp_ == 16) {
+      // 最快路径：LVGL 16-bit RGB565 与 /dev/fb0 16bpp 硬件 1:1 零转换行拷贝
+      const size_t row_bytes = static_cast<size_t>(copy_w) * sizeof(uint16_t);
+      for (int y = y1; y <= y2; ++y) {
+        const lv_color_t* src_row = color_p + (y - area->y1) * src_w + (x1 - area->x1);
+        uint8_t* dst = fb_mem_ + y * line_length_ + x1 * 2;
+        std::memcpy(dst, src_row, row_bytes);
+      }
+      return;
+    }
+#endif
+    for (int y = y1; y <= y2; ++y) {
+      const lv_color_t* src_row = color_p + (y - area->y1) * src_w + (x1 - area->x1);
+      uint8_t* dst = fb_mem_ + y * line_length_;
+      if (bpp_ == 32) {
+        uint8_t* d = dst + x1 * 4;
+        for (int x = 0; x < copy_w; ++x) {
+          const lv_color32_t c32 = {.full = lv_color_to32(src_row[x])};
+          d[x * 4 + 0] = c32.ch.blue;
+          d[x * 4 + 1] = c32.ch.green;
+          d[x * 4 + 2] = c32.ch.red;
+          d[x * 4 + 3] = 255;
+        }
+      } else if (bpp_ == 16) {
+        auto* dst16 = reinterpret_cast<uint16_t*>(dst) + x1;
+        for (int x = 0; x < copy_w; ++x) {
+          dst16[x] = lv_color_to16(src_row[x]);
+        }
+      }
+    }
+    return;
+  }
+
+  // 离屏 headless 模式：仅在此时写入 shadow_bgra_ 供 save_png 导出
+  if (shadow_bgra_.empty()) return;
   for (int y = y1; y <= y2; ++y) {
     const lv_color_t* src_row = color_p + (y - area->y1) * src_w + (x1 - area->x1);
     uint8_t* sh_row = shadow_bgra_.data() + (y * width_ + x1) * 4;
-    for (int x = x1; x <= x2; ++x) {
-      const lv_color_t c = src_row[x - x1];
-      sh_row[(x - x1) * 4 + 0] = c.ch.blue;
-      sh_row[(x - x1) * 4 + 1] = c.ch.green;
-      sh_row[(x - x1) * 4 + 2] = c.ch.red;
-      sh_row[(x - x1) * 4 + 3] = 255;
-    }
-
-    if (!headless_ && fb_mem_ != nullptr) {
-      uint8_t* dst = fb_mem_ + y * line_length_;
-      if (bpp_ == 32) {
-        std::memcpy(dst + x1 * 4, sh_row, static_cast<size_t>(x2 - x1 + 1) * 4);
-      } else if (bpp_ == 16) {
-        auto* dst16 = reinterpret_cast<uint16_t*>(dst) + x1;
-        for (int x = x1; x <= x2; ++x) {
-          const lv_color_t c = src_row[x - x1];
-          const uint16_t r5 = static_cast<uint16_t>((c.ch.red >> 3) & 0x1F);
-          const uint16_t g6 = static_cast<uint16_t>((c.ch.green >> 2) & 0x3F);
-          const uint16_t b5 = static_cast<uint16_t>((c.ch.blue >> 3) & 0x1F);
-          dst16[x - x1] = static_cast<uint16_t>((r5 << 11) | (g6 << 5) | b5);
-        }
-      }
+    for (int x = 0; x < copy_w; ++x) {
+      const lv_color32_t c32 = {.full = lv_color_to32(src_row[x])};
+      sh_row[x * 4 + 0] = c32.ch.blue;
+      sh_row[x * 4 + 1] = c32.ch.green;
+      sh_row[x * 4 + 2] = c32.ch.red;
+      sh_row[x * 4 + 3] = 255;
     }
   }
 }
