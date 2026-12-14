@@ -67,7 +67,23 @@ int main(int argc, char** argv) {
     }
   }
 
-  const std::string version = cfg.value("version", std::string("1.0.0"));
+  evi::OtaConfig ota_cfg;
+  if (cfg.contains("ota") && cfg["ota"].is_object()) {
+    ota_cfg.base_dir = cfg["ota"].value("base_dir", ota_cfg.base_dir);
+    ota_cfg.server_host = cfg["ota"].value("server_host", ota_cfg.server_host);
+    ota_cfg.server_port = cfg["ota"].value("server_port", ota_cfg.server_port);
+  }
+  std::string version = cfg.value("version", std::string("1.0.0"));
+  {
+    std::string cur_target;
+    const std::string cur_link = evi::fs::join(ota_cfg.base_dir, "current");
+    if (evi::fs::read_symlink(cur_link, cur_target)) {
+      const size_t pos = cur_target.rfind("/v");
+      if (pos != std::string::npos && pos + 2 < cur_target.size()) {
+        version = cur_target.substr(pos + 2);
+      }
+    }
+  }
   const std::string recipe_path =
       cfg.value("recipe_path", std::string("config/recipes/default_pcb.json"));
   const std::string db_path = cfg.value("db_path", std::string("data/inspector.db"));
@@ -77,12 +93,6 @@ int main(int argc, char** argv) {
   EVI_LOG_INFO("app", "Edge Vision Inspector v%s 启动中...", version.c_str());
 
   // 1. OTA 启动回滚检查
-  evi::OtaConfig ota_cfg;
-  if (cfg.contains("ota") && cfg["ota"].is_object()) {
-    ota_cfg.base_dir = cfg["ota"].value("base_dir", ota_cfg.base_dir);
-    ota_cfg.server_host = cfg["ota"].value("server_host", ota_cfg.server_host);
-    ota_cfg.server_port = cfg["ota"].value("server_port", ota_cfg.server_port);
-  }
   ota_cfg.current_version = version;
   evi::OtaManager ota(ota_cfg);
   std::string rollback_info;
