@@ -30,6 +30,14 @@ void set_wall_clock_offset_ms(int64_t offset_ms) {
   g_wall_offset_ms.store(offset_ms, std::memory_order_relaxed);
 }
 
+void sync_wall_clock_ms(uint64_t target_epoch_ms) {
+  using namespace std::chrono;
+  const int64_t raw_base =
+      duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
+  const int64_t offset = static_cast<int64_t>(target_epoch_ms) - raw_base;
+  g_wall_offset_ms.store(offset, std::memory_order_relaxed);
+}
+
 std::string format_timestamp(uint64_t epoch_ms) {
   const std::time_t secs = static_cast<std::time_t>(epoch_ms / 1000ULL);
   struct tm tm_buf {};

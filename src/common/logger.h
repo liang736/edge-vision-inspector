@@ -1,6 +1,8 @@
 #pragma once
 
+#include <atomic>
 #include <cstddef>
+#include <cstdio>
 #include <deque>
 #include <mutex>
 #include <string>
@@ -22,11 +24,15 @@ class Logger {
 
  private:
   Logger() = default;
+  ~Logger();
+  void open_file_locked();
   void rotate_locked();
 
   mutable std::mutex mu_;
-  LogLevel level_ = LogLevel::Info;
+  std::atomic<int> level_{static_cast<int>(LogLevel::Info)};
   std::string file_path_;
+  FILE* fp_ = nullptr;
+  size_t written_bytes_ = 0;
   size_t max_bytes_ = 4 * 1024 * 1024;
   size_t ring_capacity_ = 200;
   std::deque<std::string> ring_;

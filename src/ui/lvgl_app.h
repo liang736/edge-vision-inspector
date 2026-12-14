@@ -44,6 +44,7 @@ class LvglApp {
                               const LatencySnapshot& lat, size_t persist_depth);
   void push_health(const HealthStatus& health, const std::string& source_name);
   void push_recipe_meta(const std::string& product_code, const std::string& version);
+  void push_yield_snapshot(const YieldSummary& yield, bool refresh_history = false);
   void push_toast(const std::string& msg);
 
   // 必须在 LVGL 主循环线程中定期调用（消耗待刷新快照并更新控件）
@@ -125,6 +126,10 @@ class LvglApp {
   bool has_pending_recipe_ = false;
   std::string pending_prod_;
   std::string pending_ver_;
+
+  bool has_pending_yield_only_ = false;
+  YieldSummary pending_yield_only_;
+  bool pending_refresh_history_ = false;
 
   std::string pending_toast_;
   std::atomic<uint64_t> rendered_results_{0};

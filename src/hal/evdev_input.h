@@ -37,6 +37,7 @@ class EvdevTouch {
   int min_y_ = 0, max_y_ = 599;
   int last_x_ = 0;
   int last_y_ = 0;
+  int current_slot_ = 0;
   bool pressed_ = false;
 
   lv_indev_drv_t indev_drv_{};

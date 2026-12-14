@@ -1,5 +1,7 @@
 #include "core/rules.h"
 
+#include <sys/stat.h>
+
 #include <cmath>
 #include <cstdio>
 #include <mutex>
@@ -47,19 +49,28 @@ cv::Mat to_gray(const cv::Mat& src) {
   return gray;
 }
 
-// 缓存已加载的模板图，避免每帧重复读盘。
+// 缓存已加载的模板图（按 mtime + size 自动检测磁盘变更并热重载）。
 bool load_template_gray(const std::string& path, cv::Mat& out) {
+  struct CachedTemplate {
+    time_t mtime = 0;
+    off_t size = 0;
+    cv::Mat img;
+  };
+  struct stat st {};
+  if (::stat(path.c_str(), &st) != 0) return false;
+
   static std::mutex mu;
-  static std::unordered_map<std::string, cv::Mat> cache;
+  static std::unordered_map<std::string, CachedTemplate> cache;
   std::lock_guard<std::mutex> lock(mu);
   const auto it = cache.find(path);
-  if (it != cache.end()) {
-    out = it->second;
+  if (it != cache.end() && it->second.mtime == st.st_mtime &&
+      it->second.size == st.st_size) {
+    out = it->second.img;
     return true;
   }
   cv::Mat img = cv::imread(path, cv::IMREAD_GRAYSCALE);
   if (img.empty()) return false;
-  cache[path] = img;
+  cache[path] = {st.st_mtime, st.st_size, img};
   out = img;
   return true;
 }

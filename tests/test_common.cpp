@@ -1,6 +1,9 @@
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
+#include <thread>
+#include <vector>
 
 #include "common/clock.h"
 #include "common/latency_stats.h"
@@ -54,6 +57,33 @@ int main() {
 
   const std::string ts = evi::format_timestamp(evi::wall_clock_ms());
   EVI_CHECK(ts.size() == 19 && ts[4] == '-' && ts[10] == ' ' && ts[13] == ':');
+
+  // 回归测试 1：连续两次 sync_wall_clock_ms 校时偏移不漂移/不清零
+  const uint64_t target1 = 1893456000000ULL;  // 2030-01-01 00:00:00 UTC
+  evi::sync_wall_clock_ms(target1);
+  const uint64_t w1 = evi::wall_clock_ms();
+  EVI_CHECK(std::llabs(static_cast<long long>(w1) - static_cast<long long>(target1)) < 5000);
+  const uint64_t target2 = target1 + 1000ULL;
+  evi::sync_wall_clock_ms(target2);
+  const uint64_t w2 = evi::wall_clock_ms();
+  EVI_CHECK(std::llabs(static_cast<long long>(w2) - static_cast<long long>(target2)) < 5000);
+  evi::set_wall_clock_offset_ms(0);
+
+  // 回归测试 2：多线程并发原子写同一文件无撞名冲突
+  const std::string race_file = base + "/concurrent.txt";
+  std::vector<std::thread> writers;
+  for (int t = 0; t < 4; ++t) {
+    writers.emplace_back([&, t] {
+      for (int k = 0; k < 20; ++k) {
+        EVI_CHECK(evi::fs::write_file_atomic(
+            race_file, "worker-" + std::to_string(t) + "-" + std::to_string(k)));
+      }
+    });
+  }
+  for (auto& th : writers) th.join();
+  std::string final_val;
+  EVI_CHECK(evi::fs::read_file(race_file, final_val) &&
+            final_val.rfind("worker-", 0) == 0);
 
   std::printf("[PASS] test_common\n");
   return 0;

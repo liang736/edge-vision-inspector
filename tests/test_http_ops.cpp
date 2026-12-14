@@ -82,6 +82,19 @@ int main() {
                    std::to_string(ok_body.size()) + "\r\n\r\n" + ok_body);
   EVI_CHECK(rpost.find("200 OK") != std::string::npos);
 
+  // 4. 回归测试：非法负值 Content-Length 返回 400；超大 Content-Length 返回 413
+  const std::string rneg =
+      raw_http(srv.port(),
+               "POST /api/recipe HTTP/1.1\r\nHost: localhost\r\n"
+               "Authorization: Bearer secret-tok\r\nContent-Length: -5\r\n\r\n");
+  EVI_CHECK(rneg.find("400 Bad Request") != std::string::npos);
+
+  const std::string rbig =
+      raw_http(srv.port(),
+               "POST /api/recipe HTTP/1.1\r\nHost: localhost\r\n"
+               "Authorization: Bearer secret-tok\r\nContent-Length: 9999999\r\n\r\n");
+  EVI_CHECK(rbig.find("413 Payload Too Large") != std::string::npos);
+
   srv.stop();
   std::printf("[PASS] test_http_ops\n");
   return 0;

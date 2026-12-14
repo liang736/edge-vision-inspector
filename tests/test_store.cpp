@@ -102,6 +102,16 @@ int main() {
   }
   EVI_CHECK(saved_images == 1);  // ng_only 仅保存 1 张 NG 图
 
+  // 5. 回归测试：同毫秒连续保存图片文件名唯一不覆盖
+  evi::ImageStore direct_store;
+  evi::ImageSaveCfg all_cfg;
+  all_cfg.policy = "all";
+  all_cfg.root_dir = dir + "/same_ms";
+  const std::string p1 = direct_store.save_image(all_cfg, img, "PCB-S", false, 1700000000000ULL);
+  const std::string p2 = direct_store.save_image(all_cfg, img, "PCB-S", false, 1700000000000ULL);
+  EVI_CHECK(!p1.empty() && !p2.empty() && p1 != p2);
+  EVI_CHECK(evi::fs::exists(p1) && evi::fs::exists(p2));
+
   std::printf("[PASS] test_store\n");
   return 0;
 }

@@ -172,15 +172,17 @@ int main(int argc, char** argv) {
 
   evi::V4l2CameraSource v4l2_cam(cam_dev, cam_w, cam_h, cam_fps);
   evi::FolderImageSource folder_cam(sample_dirs);
-  std::atomic<bool> use_v4l2{!force_headless && v4l2_cam.open()};
-  if (!use_v4l2.load()) {
-    folder_cam.open();
-  }
+  std::atomic<bool> use_v4l2{false};
+  std::atomic<bool> toggle_source_req{false};
 
   evi::FrameSlot frame_slot;
   evi::InspectionEngine engine;
   evi::LatencyStats lat_stats(200);
   evi::LvglApp ui(display.width(), display.height());
+
+  // 权威内存良率统计（启动及切换配方时从 SQLite 校准，避免与异步 PersistWorker 竞态双计/漏计）
+  std::mutex yield_mu;
+  evi::YieldSummary live_yield = store.yield_summary(active_recipe->product_code);
 
   std::mutex snap_mu;
   cv::Mat latest_annotated;
@@ -189,6 +191,11 @@ int main(int argc, char** argv) {
   std::mutex trig_mu;
   std::string trig_op = "op1";
   std::string trig_wo = "WO-2026-001";
+
+  // 异步 OTA 后台线程状态（防重入，避免在 LVGL 主线程同步阻塞网络导致界面卡死或看门狗超时）
+  std::atomic<bool> ota_busy{false};
+  std::mutex ota_th_mu;
+  std::thread ota_thread;
 
   auto request_inspect = [&](const std::string& op, const std::string& wo) {
     {
@@ -206,13 +213,8 @@ int main(int argc, char** argv) {
   cbs.on_run_once = request_inspect;
   cbs.on_toggle_continuous = [&](bool on) { continuous.store(on); };
   cbs.on_toggle_source = [&] {
-    if (use_v4l2.load()) {
-      v4l2_cam.close();
-      folder_cam.open();
-      use_v4l2.store(false);
-    } else if (v4l2_cam.open()) {
-      use_v4l2.store(true);
-    }
+    toggle_source_req.store(true);
+    ui.push_toast("正在切换输入源...");
   };
   cbs.on_silence_alarm = [&] { io.silence_alarm(); };
   cbs.on_export_csv = [&] {
@@ -223,14 +225,28 @@ int main(int argc, char** argv) {
                : ("导出失败: " + e);
   };
   cbs.on_check_ota = [&]() -> std::string {
-    evi::OtaManifest m;
-    std::string e;
-    if (!ota.fetch_manifest(m, e)) return "检查更新失败: " + e;
-    if (m.version == version) return "已是最新版本 v" + version;
-    if (!ota.apply_update(m, e)) return "升级失败: " + e;
-    exit_code.store(42);
-    g_stop = 1;
-    return "v" + m.version + " 已就绪，正在重启...";
+    if (ota_busy.exchange(true)) {
+      return "正在检查更新，请稍候...";
+    }
+    std::lock_guard<std::mutex> lock(ota_th_mu);
+    if (ota_thread.joinable()) ota_thread.join();
+    ota_thread = std::thread([&] {
+      evi::OtaManifest m;
+      std::string e;
+      if (!ota.fetch_manifest(m, e)) {
+        ui.push_toast("检查更新失败: " + e);
+      } else if (m.version == version) {
+        ui.push_toast("已是最新版本 v" + version);
+      } else if (!ota.apply_update(m, e)) {
+        ui.push_toast("升级失败: " + e);
+      } else {
+        ui.push_toast("v" + m.version + " 已就绪，正在重启...");
+        exit_code.store(42);
+        g_stop = 1;
+      }
+      ota_busy.store(false);
+    });
+    return "正在后台检查更新...";
   };
   cbs.on_query_history = [&](int pf) {
     evi::RecordFilter f;
@@ -243,13 +259,39 @@ int main(int argc, char** argv) {
   };
 
   ui.build(version, *active_recipe, std::move(cbs));
+  {
+    std::lock_guard<std::mutex> lock(yield_mu);
+    ui.push_yield_snapshot(live_yield, true);
+  }
 
-  // 6. 启动采集线程
+  // 6. 启动采集线程（独占管理 v4l2_cam 与 folder_cam 生命周期，杜绝跨线程 close/grab 竞态）
   std::atomic<bool> stop_threads{false};
   std::thread cap_thread([&] {
+    bool v4l2_mode = (!force_headless && v4l2_cam.open());
+    if (!v4l2_mode) {
+      folder_cam.open();
+    }
+    use_v4l2.store(v4l2_mode);
+
     while (!stop_threads.load()) {
+      if (toggle_source_req.exchange(false)) {
+        if (v4l2_mode) {
+          v4l2_cam.close();
+          folder_cam.open();
+          v4l2_mode = false;
+          use_v4l2.store(false);
+          ui.push_toast("已切换输入源: 样本");
+        } else if (!force_headless && v4l2_cam.open()) {
+          folder_cam.close();
+          v4l2_mode = true;
+          use_v4l2.store(true);
+          ui.push_toast("已切换输入源: 相机");
+        } else {
+          ui.push_toast("未检测到相机，保持样本模式");
+        }
+      }
+
       cv::Mat frame;
-      const bool v4l2_mode = use_v4l2.load();
       bool ok = v4l2_mode ? v4l2_cam.grab(frame) : folder_cam.grab(frame);
       if (ok && !frame.empty()) {
         frame_slot.publish(frame, evi::now_us());
@@ -262,6 +304,8 @@ int main(int argc, char** argv) {
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
       }
     }
+    v4l2_cam.close();
+    folder_cam.close();
   });
 
   // 7. 启动检测推理快路径线程
@@ -313,11 +357,19 @@ int main(int argc, char** argv) {
       job.image_bgr = res.annotated_bgr;
       persist.enqueue(std::move(job));
 
-      auto y = store.yield_summary(r->product_code);
-      y.total += 1;
-      if (res.pass) y.ok += 1;
-      else y.ng += 1;
-      y.yield_pct = y.total > 0 ? 100.0 * static_cast<double>(y.ok) / static_cast<double>(y.total) : 0.0;
+      evi::YieldSummary y;
+      {
+        std::lock_guard<std::mutex> lock(yield_mu);
+        live_yield.total += 1;
+        if (res.pass) live_yield.ok += 1;
+        else live_yield.ng += 1;
+        live_yield.yield_pct =
+            live_yield.total > 0
+                ? 100.0 * static_cast<double>(live_yield.ok) /
+                      static_cast<double>(live_yield.total)
+                : 0.0;
+        y = live_yield;
+      }
       ui.push_inspection_result(res, y, lat_stats.snapshot(), persist.queue_depth());
     }
   });
@@ -342,7 +394,11 @@ int main(int argc, char** argv) {
               std::lock_guard<std::mutex> lock(recipe_mu);
               r = active_recipe;
             }
-            const auto y = store.yield_summary(r->product_code);
+            evi::YieldSummary y;
+            {
+              std::lock_guard<std::mutex> lock(yield_mu);
+              y = live_yield;
+            }
             nlohmann::json j = {
                 {"version", version},
                 {"product_code", r->product_code},
@@ -390,7 +446,13 @@ int main(int argc, char** argv) {
                 std::lock_guard<std::mutex> lock(recipe_mu);
                 active_recipe = next;
               }
+              evi::YieldSummary next_y = store.yield_summary(next->product_code);
+              {
+                std::lock_guard<std::mutex> lock(yield_mu);
+                live_yield = next_y;
+              }
               ui.push_recipe_meta(next->product_code, next->recipe_version);
+              ui.push_yield_snapshot(next_y, true);
               resp.body = "{\"ok\":true}";
             }
           } else if (req.method == "POST" && req.path == "/api/inspect") {
@@ -401,9 +463,7 @@ int main(int argc, char** argv) {
             try {
               const auto j = nlohmann::json::parse(req.body);
               const uint64_t target_ms = j.at("epoch_ms").get<uint64_t>();
-              const int64_t diff =
-                  static_cast<int64_t>(target_ms) - static_cast<int64_t>(evi::wall_clock_ms());
-              evi::set_wall_clock_offset_ms(diff);
+              evi::sync_wall_clock_ms(target_ms);
               resp.body = "{\"ok\":true}";
             } catch (const std::exception& e) {
               resp.status = 400;
@@ -477,11 +537,13 @@ int main(int argc, char** argv) {
   if (http_srv) http_srv->stop();
   if (cap_thread.joinable()) cap_thread.join();
   if (inspect_thread.joinable()) inspect_thread.join();
+  {
+    std::lock_guard<std::mutex> lock(ota_th_mu);
+    if (ota_thread.joinable()) ota_thread.join();
+  }
   io.stop();
   persist.stop();
   watchdog.stop();
-  v4l2_cam.close();
-  folder_cam.close();
   store.close();
   display.close();
   touch.close();

@@ -29,10 +29,11 @@ std::string ImageStore::save_image(const ImageSaveCfg& cfg, const cv::Mat& bgr,
   if (bgr.empty() || !should_save(cfg, pass)) return "";
   const std::string sub = fs::join(cfg.root_dir, pass ? "ok" : "ng");
   if (!fs::mkdir_p(sub)) return "";
+  const uint64_t seq = counter_.load(std::memory_order_relaxed);
   char filename[160];
-  std::snprintf(filename, sizeof(filename), "%s_%llu_%s.jpg",
+  std::snprintf(filename, sizeof(filename), "%s_%llu_%llu_%s.jpg",
                 product_code.c_str(), static_cast<unsigned long long>(ts_ms),
-                pass ? "OK" : "NG");
+                static_cast<unsigned long long>(seq), pass ? "OK" : "NG");
   const std::string full = fs::join(sub, filename);
   std::vector<int> params = {cv::IMWRITE_JPEG_QUALITY, cfg.jpeg_quality};
   if (!cv::imwrite(full, bgr, params)) return "";

@@ -4,7 +4,6 @@
 
 #include <cstdarg>
 #include <cstdio>
-#include <fstream>
 
 #include "common/clock.h"
 #include "common/posix_fs.h"
@@ -27,30 +26,52 @@ Logger& Logger::instance() {
   return g;
 }
 
+Logger::~Logger() {
+  std::lock_guard<std::mutex> lock(mu_);
+  if (fp_ != nullptr) {
+    std::fclose(fp_);
+    fp_ = nullptr;
+  }
+}
+
+void Logger::open_file_locked() {
+  if (fp_ != nullptr) {
+    std::fclose(fp_);
+    fp_ = nullptr;
+  }
+  written_bytes_ = 0;
+  if (file_path_.empty()) return;
+  fs::mkdir_p(fs::dirname(file_path_));
+  fp_ = std::fopen(file_path_.c_str(), "a");
+  struct stat st {};
+  if (::stat(file_path_.c_str(), &st) == 0 && st.st_size > 0) {
+    written_bytes_ = static_cast<size_t>(st.st_size);
+  }
+}
+
 void Logger::init(LogLevel level, const std::string& file_path,
                   size_t max_bytes, size_t ring_capacity) {
   std::lock_guard<std::mutex> lock(mu_);
-  level_ = level;
+  level_.store(static_cast<int>(level), std::memory_order_relaxed);
   file_path_ = file_path;
   max_bytes_ = max_bytes > 4096 ? max_bytes : 4096;
   ring_capacity_ = ring_capacity > 10 ? ring_capacity : 10;
-  if (!file_path_.empty()) {
-    fs::mkdir_p(fs::dirname(file_path_));
-  }
+  open_file_locked();
 }
 
 void Logger::rotate_locked() {
-  if (file_path_.empty()) return;
-  struct stat st {};
-  if (::stat(file_path_.c_str(), &st) == 0 &&
-      static_cast<size_t>(st.st_size) >= max_bytes_) {
-    const std::string backup = file_path_ + ".1";
-    ::rename(file_path_.c_str(), backup.c_str());
+  if (file_path_.empty() || written_bytes_ < max_bytes_) return;
+  if (fp_ != nullptr) {
+    std::fclose(fp_);
+    fp_ = nullptr;
   }
+  const std::string backup = file_path_ + ".1";
+  ::rename(file_path_.c_str(), backup.c_str());
+  open_file_locked();
 }
 
 void Logger::log(LogLevel level, const char* tag, const char* fmt, ...) {
-  if (static_cast<int>(level) < static_cast<int>(level_)) return;
+  if (static_cast<int>(level) < level_.load(std::memory_order_relaxed)) return;
 
   char msg[1024];
   va_list ap;
@@ -67,9 +88,14 @@ void Logger::log(LogLevel level, const char* tag, const char* fmt, ...) {
 
   std::fprintf(stderr, "%s\n", line.c_str());
   if (!file_path_.empty()) {
+    if (fp_ == nullptr) open_file_locked();
     rotate_locked();
-    std::ofstream ofs(file_path_, std::ios::app);
-    if (ofs.is_open()) ofs << line << "\n";
+    if (fp_ != nullptr) {
+      const size_t n = std::fwrite(line.data(), 1, line.size(), fp_);
+      std::fputc('\n', fp_);
+      std::fflush(fp_);
+      written_bytes_ += n + 1;
+    }
   }
 }
 

@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
+#include <cstdlib>
 #include <cstring>
 #include <sstream>
 
@@ -35,6 +36,7 @@ const char* status_text(int code) {
     case 400: return "Bad Request";
     case 401: return "Unauthorized";
     case 404: return "Not Found";
+    case 413: return "Payload Too Large";
     default: return "Internal Server Error";
   }
 }
@@ -96,10 +98,12 @@ void HttpOpsServer::stop() {
   stop_.store(true);
   if (listen_fd_ >= 0) {
     ::shutdown(listen_fd_, SHUT_RDWR);
+  }
+  if (thread_.joinable()) thread_.join();
+  if (listen_fd_ >= 0) {
     ::close(listen_fd_);
     listen_fd_ = -1;
   }
-  if (thread_.joinable()) thread_.join();
 }
 
 void HttpOpsServer::accept_loop() {
@@ -121,13 +125,16 @@ void HttpOpsServer::handle_client(int cfd) {
   ::setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
   ::setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 
+  constexpr size_t kMaxBodyBytes = 2U * 1024U * 1024U;
   std::string raw;
   char buf[4096];
   size_t header_end = std::string::npos;
   size_t content_len = 0;
+  int parse_err_status = 0;
 
-  while (raw.size() < 2 * 1024 * 1024) {
+  while (raw.size() < kMaxBodyBytes + 16384U) {
     const ssize_t n = ::recv(cfd, buf, sizeof(buf), 0);
+    if (n < 0 && errno == EINTR) continue;
     if (n <= 0) break;
     raw.append(buf, static_cast<size_t>(n));
     if (header_end == std::string::npos) {
@@ -139,14 +146,50 @@ void HttpOpsServer::handle_client(int cfd) {
           const size_t col = line.find(':');
           if (col != std::string::npos &&
               to_lower_copy(trim(line.substr(0, col))) == "content-length") {
-            content_len = static_cast<size_t>(std::atoi(trim(line.substr(col + 1)).c_str()));
+            const std::string val = trim(line.substr(col + 1));
+            char* endp = nullptr;
+            errno = 0;
+            const long cl = std::strtol(val.c_str(), &endp, 10);
+            if (val.empty() || endp == val.c_str() || *endp != '\0' ||
+                errno == ERANGE || cl < 0) {
+              parse_err_status = 400;
+              break;
+            }
+            if (static_cast<size_t>(cl) > kMaxBodyBytes) {
+              parse_err_status = 413;
+              break;
+            }
+            content_len = static_cast<size_t>(cl);
           }
         }
+        if (parse_err_status != 0) break;
       }
     }
     if (header_end != std::string::npos && raw.size() >= header_end + 4 + content_len) {
       break;
     }
+  }
+  if (parse_err_status != 0) {
+    HttpResponse resp;
+    resp.status = parse_err_status;
+    resp.body = parse_err_status == 413
+                    ? "{\"ok\":false,\"error\":\"payload too large\"}"
+                    : "{\"ok\":false,\"error\":\"invalid content-length\"}";
+    std::ostringstream oss;
+    oss << "HTTP/1.1 " << resp.status << " " << status_text(resp.status) << "\r\n"
+        << "Content-Type: " << resp.content_type << "\r\n"
+        << "Content-Length: " << resp.body.size() << "\r\n"
+        << "Connection: close\r\n\r\n"
+        << resp.body;
+    const std::string wire = oss.str();
+    size_t sent = 0;
+    while (sent < wire.size()) {
+      const ssize_t n = ::send(cfd, wire.data() + sent, wire.size() - sent, MSG_NOSIGNAL);
+      if (n < 0 && errno == EINTR) continue;
+      if (n <= 0) break;
+      sent += static_cast<size_t>(n);
+    }
+    return;
   }
   if (header_end == std::string::npos) return;
 
@@ -194,6 +237,7 @@ void HttpOpsServer::handle_client(int cfd) {
   size_t sent = 0;
   while (sent < wire.size()) {
     const ssize_t n = ::send(cfd, wire.data() + sent, wire.size() - sent, MSG_NOSIGNAL);
+    if (n < 0 && errno == EINTR) continue;
     if (n <= 0) break;
     sent += static_cast<size_t>(n);
   }

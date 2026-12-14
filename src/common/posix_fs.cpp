@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <cctype>
 #include <cstdio>
@@ -80,11 +81,25 @@ bool read_file(const std::string& path, std::string& out) {
   return true;
 }
 
+namespace {
+std::atomic<uint64_t> g_tmp_seq{0};
+
+void fsync_dir(const std::string& dir_path) {
+  const int dfd = ::open(dir_path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (dfd >= 0) {
+    ::fsync(dfd);
+    ::close(dfd);
+  }
+}
+}  // namespace
+
 bool write_file_atomic(const std::string& path, const std::string& data) {
   const std::string parent = dirname(path);
   if (!mkdir_p(parent)) return false;
-  const std::string tmp = path + ".tmp." + std::to_string(::getpid());
-  const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  const uint64_t seq = g_tmp_seq.fetch_add(1, std::memory_order_relaxed);
+  const std::string tmp =
+      path + ".tmp." + std::to_string(::getpid()) + "." + std::to_string(seq);
+  const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
   if (fd < 0) return false;
   size_t offset = 0;
   while (offset < data.size()) {
@@ -103,19 +118,23 @@ bool write_file_atomic(const std::string& path, const std::string& data) {
     ::unlink(tmp.c_str());
     return false;
   }
+  fsync_dir(parent);
   return true;
 }
 
 bool atomic_symlink(const std::string& target, const std::string& link_path) {
   const std::string parent = dirname(link_path);
   if (!mkdir_p(parent)) return false;
-  const std::string tmp = link_path + ".lnk." + std::to_string(::getpid());
+  const uint64_t seq = g_tmp_seq.fetch_add(1, std::memory_order_relaxed);
+  const std::string tmp =
+      link_path + ".lnk." + std::to_string(::getpid()) + "." + std::to_string(seq);
   ::unlink(tmp.c_str());
   if (::symlink(target.c_str(), tmp.c_str()) != 0) return false;
   if (::rename(tmp.c_str(), link_path.c_str()) != 0) {
     ::unlink(tmp.c_str());
     return false;
   }
+  fsync_dir(parent);
   return true;
 }
 

@@ -22,15 +22,44 @@ cv::Mat draw_overlay(const cv::Mat& src_bgr, const InspectionResult& result) {
   const cv::Scalar red(60, 76, 231);
   const cv::Scalar cyan(235, 206, 135);
 
+  // 记录已绘制的文字矩形（含左上角徽章区），避免相邻大 ROI 标签彼此重叠
+  std::vector<cv::Rect> placed_labels;
+  placed_labels.emplace_back(0, 0, 272, 48);
+
   for (const auto& item : result.items) {
     const cv::Scalar color = item.pass ? green : red;
     if (item.roi_box.width > 0 && item.roi_box.height > 0) {
       cv::rectangle(canvas, item.roi_box, color, 2);
       const std::string tag =
           item.name + (item.pass ? " OK" : " NG") + " (" + item.detail + ")";
-      const int ty = item.roi_box.y > 18 ? item.roi_box.y - 6 : item.roi_box.y + 16;
-      cv::putText(canvas, tag, cv::Point(item.roi_box.x + 2, ty),
-                  cv::FONT_HERSHEY_SIMPLEX, 0.42, color, 1);
+      int baseline = 0;
+      const cv::Size tsz =
+          cv::getTextSize(tag, cv::FONT_HERSHEY_SIMPLEX, 0.42, 1, &baseline);
+      int tx = item.roi_box.x + 4;
+      if (tx + tsz.width + 6 > canvas.cols) {
+        tx = canvas.cols - tsz.width - 8;
+      }
+      if (tx < 4) tx = 4;
+      int ty = item.roi_box.y > 20 ? item.roi_box.y - 6 : item.roi_box.y + 18;
+      cv::Rect lbox(tx - 2, ty - tsz.height - 2, tsz.width + 6, tsz.height + 6);
+      for (int attempt = 0; attempt < 8; ++attempt) {
+        bool overlap = false;
+        for (const auto& used : placed_labels) {
+          if ((lbox & used).area() > 0) {
+            overlap = true;
+            ty = used.y + used.height + tsz.height + 4;
+            lbox.y = ty - tsz.height - 2;
+            break;
+          }
+        }
+        if (!overlap) break;
+      }
+      if (ty < canvas.rows - 4) {
+        placed_labels.push_back(lbox);
+        cv::rectangle(canvas, lbox, cv::Scalar(12, 18, 28), -1);
+        cv::putText(canvas, tag, cv::Point(tx, ty), cv::FONT_HERSHEY_SIMPLEX,
+                    0.42, color, 1);
+      }
     }
     if (item.has_match_box) {
       cv::rectangle(canvas, item.match_box, cyan, 2);

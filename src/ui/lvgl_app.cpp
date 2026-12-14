@@ -666,6 +666,13 @@ void LvglApp::push_recipe_meta(const std::string& product_code,
   has_pending_recipe_ = true;
 }
 
+void LvglApp::push_yield_snapshot(const YieldSummary& yield, bool refresh_history) {
+  std::lock_guard<std::mutex> lock(mu_);
+  pending_yield_only_ = yield;
+  has_pending_yield_only_ = true;
+  if (refresh_history) pending_refresh_history_ = true;
+}
+
 void LvglApp::push_toast(const std::string& msg) {
   std::lock_guard<std::mutex> lock(mu_);
   pending_toast_ = msg;
@@ -688,6 +695,9 @@ void LvglApp::process_updates() {
   std::string src_name;
   bool got_recipe = false;
   std::string prod, ver, toast;
+  bool got_yield_only = false;
+  YieldSummary yield_only;
+  bool do_refresh_history = false;
 
   {
     std::lock_guard<std::mutex> lock(mu_);
@@ -716,16 +726,64 @@ void LvglApp::process_updates() {
       has_pending_recipe_ = false;
       got_recipe = true;
     }
+    if (has_pending_yield_only_) {
+      yield_only = pending_yield_only_;
+      has_pending_yield_only_ = false;
+      got_yield_only = true;
+    }
+    if (pending_refresh_history_) {
+      do_refresh_history = true;
+      pending_refresh_history_ = false;
+    }
     if (!pending_toast_.empty()) {
       toast = std::move(pending_toast_);
       pending_toast_.clear();
     }
   }
 
+  auto apply_yield_widgets = [&](const YieldSummary& y) {
+    if (lbl_kpi_total_) {
+      char b[32];
+      std::snprintf(b, sizeof(b), "%lld", static_cast<long long>(y.total));
+      lv_label_set_text(lbl_kpi_total_, b);
+    }
+    if (lbl_kpi_ok_) {
+      char b[32];
+      std::snprintf(b, sizeof(b), "%lld", static_cast<long long>(y.ok));
+      lv_label_set_text(lbl_kpi_ok_, b);
+    }
+    if (lbl_kpi_ng_) {
+      char b[32];
+      std::snprintf(b, sizeof(b), "%lld", static_cast<long long>(y.ng));
+      lv_label_set_text(lbl_kpi_ng_, b);
+    }
+    if (bar_yield_) {
+      int pct_i = static_cast<int>(y.yield_pct + 0.5);
+      if (pct_i < 0) pct_i = 0;
+      if (pct_i > 100) pct_i = 100;
+      lv_bar_set_value(bar_yield_, pct_i, LV_ANIM_OFF);
+    }
+    if (lbl_yield_pct_) {
+      char b[48];
+      if (y.total > 0) {
+        std::snprintf(b, sizeof(b), "良率 %.1f%%", y.yield_pct);
+      } else {
+        std::snprintf(b, sizeof(b), "良率 --%%");
+      }
+      lv_label_set_text(lbl_yield_pct_, b);
+    }
+  };
+
   if (got_recipe && lbl_recipe_) {
     char buf[96];
     std::snprintf(buf, sizeof(buf), "配方: %s v%s", prod.c_str(), ver.c_str());
     lv_label_set_text(lbl_recipe_, buf);
+  }
+  if (got_yield_only && !got_res) {
+    apply_yield_widgets(yield_only);
+  }
+  if (do_refresh_history && !got_res) {
+    refresh_history_table(history_filter_);
   }
 
   if (got_res) {
@@ -748,32 +806,7 @@ void LvglApp::process_updates() {
       lv_obj_set_style_text_color(lbl_badge_, lv_color_hex(txt_col), 0);
     }
 
-    if (lbl_kpi_total_) {
-      char b[32];
-      std::snprintf(b, sizeof(b), "%lld", static_cast<long long>(yield.total));
-      lv_label_set_text(lbl_kpi_total_, b);
-    }
-    if (lbl_kpi_ok_) {
-      char b[32];
-      std::snprintf(b, sizeof(b), "%lld", static_cast<long long>(yield.ok));
-      lv_label_set_text(lbl_kpi_ok_, b);
-    }
-    if (lbl_kpi_ng_) {
-      char b[32];
-      std::snprintf(b, sizeof(b), "%lld", static_cast<long long>(yield.ng));
-      lv_label_set_text(lbl_kpi_ng_, b);
-    }
-    if (bar_yield_) {
-      int pct_i = static_cast<int>(yield.yield_pct + 0.5);
-      if (pct_i < 0) pct_i = 0;
-      if (pct_i > 100) pct_i = 100;
-      lv_bar_set_value(bar_yield_, pct_i, LV_ANIM_OFF);
-    }
-    if (lbl_yield_pct_) {
-      char b[48];
-      std::snprintf(b, sizeof(b), "良率 %.1f%%", yield.yield_pct);
-      lv_label_set_text(lbl_yield_pct_, b);
-    }
+    apply_yield_widgets(yield);
 
     if (tbl_details_) {
       lv_table_set_row_cnt(tbl_details_, static_cast<uint16_t>(res.items.size() + 1));

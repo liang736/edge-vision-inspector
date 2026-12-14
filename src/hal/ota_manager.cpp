@@ -6,6 +6,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <cstring>
 #include <nlohmann/json.hpp>
 
@@ -65,14 +66,21 @@ bool OtaManager::http_get(const std::string& host, int port,
     sent += static_cast<size_t>(n);
   }
 
+  constexpr size_t kMaxOtaBytes = 64U * 1024U * 1024U;
   std::string raw;
   char buf[4096];
   for (;;) {
     const ssize_t n = ::recv(fd, buf, sizeof(buf), 0);
     if (n > 0) {
+      if (raw.size() + static_cast<size_t>(n) > kMaxOtaBytes) {
+        ::close(fd);
+        err = "OTA 响应体积超过 64MB 上限";
+        return false;
+      }
       raw.append(buf, static_cast<size_t>(n));
       continue;
     }
+    if (n < 0 && errno == EINTR) continue;
     break;
   }
   ::close(fd);

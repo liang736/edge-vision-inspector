@@ -36,7 +36,8 @@ std::string SysfsIoController::discover_gpio_keys_device() {
       in_gpio_keys = false;
       continue;
     }
-    if (line.find("gpio-keys") != std::string::npos) {
+    if (line.find("gpio-keys") != std::string::npos ||
+        line.find("gpio_keys") != std::string::npos) {
       in_gpio_keys = true;
     }
     if (in_gpio_keys && line.find("Handlers=") != std::string::npos) {

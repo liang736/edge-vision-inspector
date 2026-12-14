@@ -11,9 +11,9 @@ ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 PKG="$ROOT/dist/edge-inspector-arm.tar.gz"
 [ -f "$PKG" ] || { echo "请先运行 bash scripts/build_imx6ull.sh 生成部署包"; exit 1; }
 
-SSH_OPTS="-o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedKeyTypes=+ssh-rsa"
+SSH_OPTS="-o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedKeyTypes=+ssh-rsa -o PubkeyAcceptedAlgorithms=+ssh-rsa"
 echo ">>> 上传部署包到 ${SSH_USER}@${BOARD_IP}:/tmp/edge-inspector-arm.tar.gz ..."
-scp $SSH_OPTS "$PKG" "${SSH_USER}@${BOARD_IP}:/tmp/edge-inspector-arm.tar.gz"
+scp -O $SSH_OPTS "$PKG" "${SSH_USER}@${BOARD_IP}:/tmp/edge-inspector-arm.tar.gz"
 
 echo ">>> 在板端安装至 /opt/edge-inspector 并启动 SysVinit 服务..."
 ssh $SSH_OPTS "${SSH_USER}@${BOARD_IP}" <<'REMOTE'

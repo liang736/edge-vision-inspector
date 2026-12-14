@@ -110,12 +110,18 @@ void EvdevTouch::poll_events() {
   };
   while (::read(fd_, &ev, sizeof(ev)) == static_cast<ssize_t>(sizeof(ev))) {
     if (ev.type == EV_ABS) {
-      if (ev.code == ABS_MT_POSITION_X || ev.code == ABS_X) {
+      if (ev.code == ABS_MT_SLOT) {
+        current_slot_ = ev.value;
+      } else if (ev.code == ABS_MT_POSITION_X && current_slot_ == 0) {
         last_x_ = scale(ev.value, min_x_, max_x_, screen_w_);
-      } else if (ev.code == ABS_MT_POSITION_Y || ev.code == ABS_Y) {
+      } else if (ev.code == ABS_MT_POSITION_Y && current_slot_ == 0) {
         last_y_ = scale(ev.value, min_y_, max_y_, screen_h_);
-      } else if (ev.code == ABS_MT_TRACKING_ID) {
+      } else if (ev.code == ABS_MT_TRACKING_ID && current_slot_ == 0) {
         pressed_ = (ev.value >= 0);
+      } else if (ev.code == ABS_X) {
+        last_x_ = scale(ev.value, min_x_, max_x_, screen_w_);
+      } else if (ev.code == ABS_Y) {
+        last_y_ = scale(ev.value, min_y_, max_y_, screen_h_);
       }
     } else if (ev.type == EV_KEY && ev.code == BTN_TOUCH) {
       pressed_ = (ev.value != 0);
